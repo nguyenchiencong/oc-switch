@@ -1,0 +1,21 @@
+{
+  "name": "oc-switch",
+  "version": "0.1.0",
+  "description": "Opencode account switcher packaged as an npm CLI",
+  "private": false,
+  "license": "MIT",
+  "bin": {
+    "oc-switch": "bin/oc-switch.js"
+  },
+  "files": [
+    "bin",
+    "set-opencode-acc.ps1",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
