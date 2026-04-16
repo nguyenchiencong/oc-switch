@@ -140,6 +140,7 @@ function Login-Account {
     $oldAppData = $env:APPDATA
     $oldLocalAppData = $env:LOCALAPPDATA
     $oldXdgConfigHome = $env:XDG_CONFIG_HOME
+    $oldXdgDataHome = $env:XDG_DATA_HOME
     $oldHomeDrive = $env:HOMEDRIVE
     $oldHomePath = $env:HOMEPATH
     $originalMainAuthExists = Test-Path $authPath
@@ -157,12 +158,14 @@ function Login-Account {
         $env:APPDATA = Join-Path $tempRoot "AppData\Roaming"
         $env:LOCALAPPDATA = Join-Path $tempRoot "AppData\Local"
         $env:XDG_CONFIG_HOME = Join-Path $tempRoot ".config"
+        $env:XDG_DATA_HOME = Join-Path $tempRoot ".local\share"
         $env:HOMEDRIVE = [System.IO.Path]::GetPathRoot($tempRoot).TrimEnd('\')
         $env:HOMEPATH = $tempRoot.Substring([System.IO.Path]::GetPathRoot($tempRoot).Length - 1)
 
         Ensure-Dir $env:APPDATA
         Ensure-Dir $env:LOCALAPPDATA
         Ensure-Dir $env:XDG_CONFIG_HOME
+        Ensure-Dir $env:XDG_DATA_HOME
 
         $LoginArgs = @($LoginArgs | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         if ($LoginArgs.Count -gt 0) {
@@ -215,6 +218,7 @@ function Login-Account {
         $env:APPDATA = $oldAppData
         $env:LOCALAPPDATA = $oldLocalAppData
         $env:XDG_CONFIG_HOME = $oldXdgConfigHome
+        if ($null -eq $oldXdgDataHome) { Remove-Item Env:\XDG_DATA_HOME -ErrorAction SilentlyContinue } else { $env:XDG_DATA_HOME = $oldXdgDataHome }
         $env:HOMEDRIVE = $oldHomeDrive
         $env:HOMEPATH = $oldHomePath
 
