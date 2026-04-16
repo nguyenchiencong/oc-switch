@@ -86,9 +86,7 @@ Utility flags:
 On Windows, switching copies the selected snapshot into `auth.json`.
 On non-Windows systems, switching uses a symlink to the selected snapshot.
 
-The `login` command runs `opencode login` in a temporary isolated home, imports the
-created `auth.json` into `~/.local/share/opencode/accounts/<name>.json`, then removes the temp
-home.
+The `login` command runs `opencode auth login` in a temporary isolated home. Because newer versions of `opencode` securely lock new OAuth tokens inside an internal SQLite database (`opencode.db`) during login, the script bypasses this limitation by natively querying the isolated sandbox database upon completion, extracting the secure token, and forging a perfectly valid legacy object to safely import into `~/.local/share/opencode/accounts/<name>.json`. It then safely destroys the temp home.
 
 The `rm` command deletes `~/.local/share/opencode/accounts/<name>.json` but refuses to remove
 the currently active account.

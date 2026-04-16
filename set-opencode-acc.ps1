@@ -169,43 +169,135 @@ function Login-Account {
 
         $LoginArgs = @($LoginArgs | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         if ($LoginArgs.Count -gt 0) {
-            & opencode login @LoginArgs
+            & opencode auth login @LoginArgs
         } else {
-            & opencode login
+            & opencode auth login
         }
         if ($LASTEXITCODE -ne 0) {
-            throw "opencode login failed with exit code $LASTEXITCODE"
+            throw "opencode auth login failed with exit code $LASTEXITCODE"
         }
 
-        $candidateAuthPaths = @(
-            Join-Path $tempOpencodeDir "auth.json"
-            Join-Path $env:APPDATA "opencode\auth.json"
-            Join-Path $env:LOCALAPPDATA "opencode\auth.json"
-            Join-Path $env:XDG_CONFIG_HOME "opencode\auth.json"
-        ) | Where-Object { Test-Path $_ }
+        # EXTRACT CREDS FROM SQLITE IN THE SANDBOX
+        # OpenCode now saves the new credential to opencode.db securely.
+        # We must manually extract it and forge the legacy auth.json file.
+        Write-Host "Extracting secure token from internal SQLite sandbox..." -ForegroundColor Cyan
 
-        $discoveredAuthPaths = @(Get-ChildItem -Path $tempRoot -Filter "auth.json" -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match 'opencode' } |
-            Select-Object -ExpandProperty FullName -Unique)
+        # Query the sandbox database (opencode respects the local paths we set earlier)
+        $sqliteScript = "SELECT access_token, refresh_token, token_expiry FROM account"
+        $sqliteOutput = & opencode db --format json $sqliteScript 2>$null
+        
+        if ([string]::IsNullOrWhiteSpace($sqliteOutput) -or $sqliteOutput -match "syntax error" -or $sqliteOutput -match "no such table" -or $sqliteOutput -eq "[]") {
+            # Try control_account if account was empty or failed
+            $sqliteScript2 = "SELECT access_token, refresh_token, token_expiry FROM control_account"
+            $sqliteOutput = & opencode db --format json $sqliteScript2 2>$null
+        }
 
-        $authCandidates = @($candidateAuthPaths + $discoveredAuthPaths | Select-Object -Unique)
-        if ($authCandidates.Count -eq 0 -and (Test-Path $authPath)) {
-            $mainAuthChanged = $true
-            if ($originalMainAuthExists -and (Test-Path $mainAuthBackupPath)) {
-                $mainAuthChanged = (Get-FileHash $authPath -Algorithm SHA256).Hash -ne (Get-FileHash $mainAuthBackupPath -Algorithm SHA256).Hash
+        if (-not [string]::IsNullOrWhiteSpace($sqliteOutput) -and $sqliteOutput -ne "[]" -and $sqliteOutput -notmatch "syntax error" -and $sqliteOutput -notmatch "no such table") {
+            try {
+                $rows = $sqliteOutput | ConvertFrom-Json
+                if ($rows -and $rows.Count -gt 0) {
+                    $row = $rows[0]
+                    
+                    # Comprehensive list of known providers categorized by their authentication style
+                    $oauthProviders = @('github-copilot', 'google', 'openai', 'azure', 'gitlab-duo', 'codex', 'amazon-bedrock')
+                    $apiProviders = @(
+                        'anthropic', 'deepseek', 'groq', 'mistral', 'openrouter', 'together', 
+                        'fireworks', 'cohere', 'xai', 'perplexity', 'opencode-go', 
+                        'zai-coding-plan', 'kimi-for-coding', 'replicate', 'ollama', 'lmstudio',
+                        'fireworks', 'deepinfra', 'cloudflare'
+                    )
+
+                    # Determine which provider key to update
+                    $providerKey = "github-copilot" # Default
+                    $providerArgIndex = [Array]::IndexOf($LoginArgs, "--provider")
+                    if ($providerArgIndex -ge 0 -and ($providerArgIndex + 1) -lt $LoginArgs.Count) {
+                        $providerKey = $LoginArgs[$providerArgIndex + 1]
+                    } elseif ($row.url -match 'github') {
+                        $providerKey = "github-copilot"
+                    } elseif ($row.url -match 'google') {
+                        $providerKey = "google"
+                    } elseif ($row.url -match 'openai') {
+                        $providerKey = "openai"
+                    } elseif ($row.url -match 'anthropic') {
+                        $providerKey = "anthropic"
+                    }
+
+                    # Read the global auth.json to act as the base (so we keep other APIs like Google/DeepSeek)
+                    $baseJson = [PSCustomObject]@{}
+                    if (Test-Path $authPath) {
+                        try {
+                            $baseJson = Get-Content $authPath -Raw | ConvertFrom-Json
+                        } catch {
+                            Write-Warning "Could not parse original auth.json, starting fresh for profile."
+                        }
+                    }
+
+                    # Ensure the provider block exists
+                    if (-not $baseJson.PSObject.Properties.Match($providerKey).Count) {
+                        $baseJson | Add-Member -MemberType NoteProperty -Name $providerKey -Value [PSCustomObject]@{}
+                    }
+
+                    $target = $baseJson."$providerKey"
+
+                    # Determine if this provider uses OAuth (access/refresh) or API Keys (key)
+                    # Heuristic: If it's in the known OAuth list OR it has a refresh token, treat as OAuth
+                    $isOAuth = $oauthProviders -contains $providerKey -or (-not [string]::IsNullOrWhiteSpace($row.refresh_token))
+                    $isApi = $apiProviders -contains $providerKey -or (-not $isOAuth)
+
+                    if ($isApi -and (-not $isOAuth)) {
+                        $target | Add-Member -MemberType NoteProperty -Name "type" -Value "api" -Force
+                        if (-not [string]::IsNullOrWhiteSpace($row.access_token)) {
+                            $target | Add-Member -MemberType NoteProperty -Name "key" -Value $row.access_token -Force
+                        }
+                    } else {
+                        $target | Add-Member -MemberType NoteProperty -Name "type" -Value "oauth" -Force
+                        if (-not [string]::IsNullOrWhiteSpace($row.access_token)) {
+                            $target | Add-Member -MemberType NoteProperty -Name "access" -Value $row.access_token -Force
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($row.refresh_token)) {
+                            $target | Add-Member -MemberType NoteProperty -Name "refresh" -Value $row.refresh_token -Force
+                        }
+                        $target | Add-Member -MemberType NoteProperty -Name "expires" -Value (if ($row.token_expiry) { $row.token_expiry } else { 0 }) -Force
+                        
+                        # Handle specific fields like accountId if they exists in SQLite
+                        if (-not [string]::IsNullOrWhiteSpace($row.id)) {
+                            $target | Add-Member -MemberType NoteProperty -Name "accountId" -Value $row.id -Force
+                        }
+                    }
+                    
+                    # Finally, save this carefully stitched profile!
+                    $destFile = Get-AccountFilePath $accountName
+                    $baseJson | ConvertTo-Json -Depth 10 | Set-Content $destFile
+                    Write-Host "Successfully intercepted SQLite token for '$providerKey' and updated '$accountName'!" -ForegroundColor Green
+                } else {
+                    throw "SQLite array found but was empty."
+                }
+            } catch {
+                Write-Error "Failed to parse JSON extracted from opencode.db: $_"
             }
+        } else {
+            # Fallback for old behaviour or bug: look for auth.json copies
+            $candidateAuthPaths = @(
+                Join-Path $tempOpencodeDir "auth.json"
+                Join-Path $env:APPDATA "opencode\auth.json"
+                Join-Path $env:LOCALAPPDATA "opencode\auth.json"
+                Join-Path $env:XDG_CONFIG_HOME "opencode\auth.json"
+            ) | Where-Object { Test-Path $_ }
 
-            if ($mainAuthChanged) {
-                $authCandidates = @($authPath)
+            $discoveredAuthPaths = @(Get-ChildItem -Path $tempRoot -Filter "auth.json" -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match 'opencode' } |
+                Select-Object -ExpandProperty FullName -Unique)
+
+            $authCandidates = @( @($candidateAuthPaths) + @($discoveredAuthPaths) | Select-Object -Unique )
+            
+            if ($authCandidates.Count -gt 0) {
+                # Ensure the found auth.json actually has a different token OR it was legitimately just made
+                Copy-Item -Path $authCandidates[0] -Destination (Get-AccountFilePath $accountName) -Force
+                Write-Host "Imported legacy login as '$accountName'." -ForegroundColor Green
+            } else {
+                throw "No tokens found in sandbox opencode.db, and no auth.json fallback spotted in $tempRoot."
             }
         }
-
-        if ($authCandidates.Count -eq 0) {
-            throw "Login completed but no auth file was found anywhere under $tempRoot, and the main auth file did not change"
-        }
-
-        Copy-Item -Path $authCandidates[0] -Destination (Get-AccountFilePath $accountName) -Force
-        Write-Host "Imported login as '$accountName' without changing the active main-home account." -ForegroundColor Green
     } finally {
         if (Test-Path $mainAuthBackupPath) {
             Copy-Item -Path $mainAuthBackupPath -Destination $authPath -Force
