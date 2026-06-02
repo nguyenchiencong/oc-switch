@@ -9,7 +9,6 @@
   },
   "files": [
     "bin",
-    "set-opencode-acc.ps1",
     "README.md"
   ],
   "scripts": {

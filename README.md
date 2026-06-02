@@ -2,8 +2,7 @@
 
 `oc-switch` is an npm-installable CLI for managing multiple opencode accounts.
 
-It keeps the existing PowerShell implementation as the core logic, while exposing
-it through a stable command name that works cleanly across shells.
+It is implemented in pure JavaScript/Node.js for native cross-platform support and maximum performance, with zero external dependencies. It also retains the standalone PowerShell script for direct shell usage if needed.
 
 ## Features
 
@@ -18,7 +17,6 @@ it through a stable command name that works cleanly across shells.
 ## Requirements
 
 - Node.js 18+
-- PowerShell 7 (`pwsh`) available on `PATH`
 - `opencode` available on `PATH`
 - opencode auth file at `~/.local/share/opencode/auth.json` (for `save` and normal switching flows)
 
@@ -101,14 +99,3 @@ To run the end-to-end CLI tests:
 npm run test
 ```
 
-## Compatibility: direct PowerShell script usage
-
-The PowerShell script remains supported during the migration to npm CLI:
-
-```powershell
-./set-opencode-acc.ps1 save work
-./set-opencode-acc.ps1 login personal
-./set-opencode-acc.ps1 use work
-```
-
-`oc-switch` is the recommended primary interface going forward.
